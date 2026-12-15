@@ -105,6 +105,7 @@
       return;
     }
     if (e.data.hh === "team-logout") { teamLogout(); return; }
+    if (e.data.hh === "push-on") { pushOnRequest(); return; }
     if (e.data.hh !== "token") return;
     const t = String(e.data.token || "");
     if (t && !/^[A-Za-z0-9_-]{8,80}$/.test(t)) return;
@@ -213,6 +214,17 @@
     if (iOS && !standalone) return;   // iPhone: nur in der installierten App
     if (teamMode()) showBar("push", "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy.", "Einschalten");
     else showBar("push", "<b>Benachrichtigungen einschalten?</b>Dann sagen wir dir Bescheid, wenn deine Eier unterwegs sind.", "Einschalten");
+  }
+  // Aus der Hühnerkasse: „Benachrichtigungen auf diesem Handy“
+  async function pushOnRequest() {
+    if (!pushReady) { note("Benachrichtigungen gehen in diesem Browser nicht."); return; }
+    if (iOS && !standalone) { note("Auf dem iPhone bitte die App vom Home-Bildschirm öffnen, dann geht es."); return; }
+    if (Notification.permission === "denied") { note("Benachrichtigungen sind für die App blockiert. Bitte in den Handy-Einstellungen erlauben."); return; }
+    if (Notification.permission === "granted") {
+      try { store.set(PUSH_FOR, ""); const ok = await pushRegister(false); note(ok ? "Benachrichtigungen sind an." : "Das hat nicht geklappt."); } catch (err) { note("Fehler: " + ((err && err.message) || err)); }
+      return;
+    }
+    showBar("push", teamMode() ? "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy." : "<b>Benachrichtigungen einschalten?</b>", "Einschalten");
   }
   // Team abmelden: Sitzung beenden, Handy als Team-Gerät entfernen, zurück zur Kunden-App
   async function teamLogout() {
