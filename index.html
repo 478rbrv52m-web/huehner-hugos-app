@@ -43,10 +43,10 @@
 </style>
 </head>
 <body>
-  <div id="bar" role="region" aria-label="App installieren">
+  <div id="bar" role="region" aria-label="Hinweis">
     <img src="icons/apple-touch-icon.png" alt="">
     <div class="txt" id="barTxt"></div>
-    <button type="button" class="btn" id="barInstall" hidden>Installieren</button>
+    <button type="button" class="btn" id="barBtn" hidden>Installieren</button>
     <button type="button" class="x" id="barClose" aria-label="Hinweis schließen">×</button>
   </div>
   <div id="wrap">
@@ -94,39 +94,120 @@
   window.addEventListener("message", (e) => {
     if (!okOrigin(e.origin) || !e.data || e.data.hh !== "token") return;
     const t = String(e.data.token || "");
-    if (!t || /^[A-Za-z0-9_-]{8,80}$/.test(t)) store.set(KEY, t);
+    if (t && !/^[A-Za-z0-9_-]{8,80}$/.test(t)) return;
+    const old = store.get(KEY);
+    store.set(KEY, t);
+    if (!t && old) pushLogout(old);
+    else if (t) afterLogin();
   });
 
-  // ---------- Hinweis „als App installieren“ ----------
+  // ---------- Hinweisleiste oben (installieren / Benachrichtigungen) ----------
   const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-  const hiddenUntil = Number(store.get(HIDE)) || 0;
   const ua = navigator.userAgent;
   const iOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const iOSSafari = iOS && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
   const SHARE = '<svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
-  let deferred = null;
-  const showBar = (html, canInstall) => {
-    if (standalone || Date.now() < hiddenUntil) return;
-    $("barTxt").innerHTML = html; $("barInstall").hidden = !canInstall; $("bar").classList.add("show");
-  };
+  let barMode = "", deferred = null;
+  const hiddenFor = (k) => Date.now() < (Number(store.get(k)) || 0);
+  function showBar(mode, html, btn) {
+    if (barMode === "install" && mode !== "install") return;   // Installieren hat Vorrang
+    barMode = mode;
+    $("barTxt").innerHTML = html;
+    $("barBtn").hidden = !btn; if (btn) $("barBtn").textContent = btn;
+    $("bar").classList.add("show");
+  }
+  function hideBar() { $("bar").classList.remove("show"); barMode = ""; }
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault(); deferred = e;
-    showBar("<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", true);
+    if (!standalone && !hiddenFor(HIDE)) showBar("install", "<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", "Installieren");
   });
-  if (iOSSafari) showBar(`<b>Hühner Hugos als App</b>Tippe unten auf Teilen ${SHARE} und dann auf „Zum Home-Bildschirm“.`, false);
-  else if (iOS) showBar("<b>Hühner Hugos als App</b>Öffne diese Seite in Safari, dann Teilen und „Zum Home-Bildschirm“.", false);
-  $("barInstall").addEventListener("click", async () => {
-    if (!deferred) return;
-    deferred.prompt();
-    const r = await deferred.userChoice.catch(() => null);
-    deferred = null;
-    if (r && r.outcome === "accepted") $("bar").classList.remove("show");
+  if (!standalone && !hiddenFor(HIDE)) {
+    if (iOSSafari) showBar("install", `<b>Hühner Hugos als App</b>Tippe unten auf Teilen ${SHARE} und dann auf „Zum Home-Bildschirm“.`, "");
+    else if (iOS) showBar("install", "<b>Hühner Hugos als App</b>Öffne diese Seite in Safari, dann Teilen und „Zum Home-Bildschirm“.", "");
+  }
+  $("barBtn").addEventListener("click", async () => {
+    if (barMode === "install" && deferred) {
+      deferred.prompt();
+      const r = await deferred.userChoice.catch(() => null);
+      deferred = null;
+      if (r && r.outcome === "accepted") { hideBar(); setTimeout(offerPush, 800); }
+    } else if (barMode === "push") {
+      $("barBtn").disabled = true;
+      try { const ok = await pushRegister(true); hideBar(); if (ok) note("Benachrichtigungen sind an. Wir melden uns, wenn deine Eier unterwegs sind."); }
+      catch (err) { note("Das hat leider nicht geklappt. Versuch es später nochmal."); }
+      finally { $("barBtn").disabled = false; }
+    }
   });
-  $("barClose").addEventListener("click", () => { $("bar").classList.remove("show"); store.set(HIDE, String(Date.now() + 14 * 864e5)); });
-  window.addEventListener("appinstalled", () => $("bar").classList.remove("show"));
+  $("barClose").addEventListener("click", () => {
+    store.set(barMode === "push" ? PUSH_HIDE : HIDE, String(Date.now() + (barMode === "push" ? 30 : 14) * 864e5));
+    const was = barMode; hideBar();
+    if (was === "install") setTimeout(offerPush, 300);
+  });
+  window.addEventListener("appinstalled", () => { hideBar(); });
+  function note(t) { barMode = "note"; $("barTxt").textContent = t; $("barBtn").hidden = true; $("bar").classList.add("show"); setTimeout(() => { if (barMode === "note") hideBar(); }, 6000); }
+
+  // ---------- Benachrichtigungen (Firebase) ----------
+  const PUSH_HIDE = "hh-push-hidden-until", PUSH_TOK = "hh-push-token", PUSH_FOR = "hh-push-for";
+  const FB = "https:" + "//www.gstatic.com/firebasejs/10.13.2/";
+  const fb = cfg.firebase || {}, vapid = String(cfg.vapidKey || "");
+  const pushReady = !!(fb.apiKey && /^[A-Za-z0-9_-]{40,}$/.test(vapid) && "serviceWorker" in navigator && "Notification" in window && "PushManager" in window);
+  let messaging = null;
+  const loadScript = (u) => new Promise((ok, no) => { const el = document.createElement("script"); el.src = u; el.onload = ok; el.onerror = no; document.head.appendChild(el); });
+  async function fbInit() {
+    if (messaging) return messaging;
+    await loadScript(FB + "firebase-app-compat.js");
+    await loadScript(FB + "firebase-messaging-compat.js");
+    if (!firebase.apps.length) firebase.initializeApp(fb);
+    messaging = firebase.messaging();
+    // Nachricht kommt, während die App offen ist: trotzdem anzeigen
+    messaging.onMessage(async (m) => {
+      const n = m.notification || {};
+      try { (await navigator.serviceWorker.ready).showNotification(n.title || "Hühner Hugos", { body: n.body || "", icon: "icons/icon-192.png" }); }
+      catch (e) { note((n.title ? n.title + ": " : "") + (n.body || "")); }
+    });
+    return messaging;
+  }
+  async function post(body) {
+    const r = await fetch(appUrl, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "text/plain;charset=utf-8" } });
+    const j = await r.json();
+    if (!j || !j.ok) throw new Error((j && j.error) || "Fehler");
+    return j;
+  }
+  const deviceName = () => /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Gerät";
+  // Handy bei der Kunden-App anmelden (fragt nur, wenn ask = true)
+  async function pushRegister(ask) {
+    const k = store.get(KEY);
+    if (!pushReady || !k) return false;
+    if (ask && Notification.permission === "default") await Notification.requestPermission();
+    if (Notification.permission !== "granted") return false;
+    await fbInit();
+    const reg = await navigator.serviceWorker.ready;
+    const t = await messaging.getToken({ vapidKey: vapid, serviceWorkerRegistration: reg });
+    if (!t) return false;
+    if (store.get(PUSH_TOK) === t && store.get(PUSH_FOR) === k) return true;   // schon gemeldet
+    await post({ a: "geraet", k, fcm: t, geraet: deviceName() });
+    store.set(PUSH_TOK, t); store.set(PUSH_FOR, k);
+    return true;
+  }
+  async function pushLogout(oldK) {
+    const t = store.get(PUSH_TOK);
+    store.set(PUSH_TOK, ""); store.set(PUSH_FOR, "");
+    if (t) { try { await post({ a: "abmelden", k: oldK, fcm: t }); } catch (e) { /* egal */ } }
+  }
+  function offerPush() {
+    if (!pushReady || !store.get(KEY) || Notification.permission !== "default" || hiddenFor(PUSH_HIDE)) return;
+    if (iOS && !standalone) return;   // iPhone: nur in der installierten App
+    showBar("push", "<b>Benachrichtigungen einschalten?</b>Dann sagen wir dir Bescheid, wenn deine Eier unterwegs sind.", "Einschalten");
+  }
+  function afterLogin() {
+    if (!pushReady) return;
+    if (Notification.permission === "granted") pushRegister(false).catch(() => { /* nächstes Mal */ });
+    else setTimeout(offerPush, 1500);
+  }
 
   // ---------- Hintergrundskript ----------
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* ohne geht es auch */ });
+  if (store.get(KEY)) afterLogin();
 })();
 </script>
 </body>
