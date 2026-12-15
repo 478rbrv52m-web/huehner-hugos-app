@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hühner Hugos</title>
+<meta name="description" content="Deine Eier von den Hühner Hugos: Lieferungen, Abo und Bezahlen.">
+<meta name="theme-color" content="#f6f3ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15110c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Hühner Hugos">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" href="icons/favicon-64.png">
+<script src="config.js"></script>
+<style>
+  :root { --bg: #f6f3ec; --surface: #ffffff; --ink: #2a1f14; --ink-2: #5c4c3b; --line: #e2d8c6; --yolk: #f5b324; --yolk-ink: #2a1c00; --brown: #4a2d0c; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #15110c; --surface: #211a12; --ink: #f1eadf; --ink-2: #cbbfae; --line: #3a2f22; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; padding-top: env(safe-area-inset-top); }
+  #bar { display: none; align-items: center; gap: 12px; padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 15px; line-height: 1.35; }
+  #bar.show { display: flex; }
+  #bar img { width: 40px; height: 40px; border-radius: 10px; flex: none; background: #fff; }
+  #bar .txt { flex: 1; min-width: 0; }
+  #bar b { display: block; }
+  #bar .share { display: inline-block; width: 16px; height: 16px; vertical-align: -2px; }
+  .btn { font: inherit; font-weight: 700; border: 0; border-radius: 999px; padding: 10px 16px; min-height: 44px; cursor: pointer; background: var(--yolk); color: var(--yolk-ink); }
+  .x { font: inherit; font-size: 22px; line-height: 1; border: 0; background: none; color: var(--ink-2); width: 44px; height: 44px; cursor: pointer; flex: none; }
+  .btn:focus-visible, .x:focus-visible { outline: 3px solid #1f6feb; outline-offset: 2px; }
+  #wrap { position: relative; flex: 1; min-height: 0; }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg); }
+  .layer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; background: var(--bg); }
+  .layer[hidden] { display: none; }
+  .layer img { width: 220px; max-width: 70vw; height: auto; border-radius: 18px; background: #fff; padding: 8px; }
+  .layer p { margin: 0; max-width: 30em; color: var(--ink-2); font-size: 16px; line-height: 1.45; }
+  .layer h1 { margin: 0; font-size: 20px; }
+  .dots::after { content: ""; animation: dots 1.4s steps(4) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  @media (prefers-reduced-motion: reduce) { .dots::after { animation: none; content: "…"; } }
+</style>
+</head>
+<body>
+  <div id="bar" role="region" aria-label="App installieren">
+    <img src="icons/apple-touch-icon.png" alt="">
+    <div class="txt" id="barTxt"></div>
+    <button type="button" class="btn" id="barInstall" hidden>Installieren</button>
+    <button type="button" class="x" id="barClose" aria-label="Hinweis schließen">×</button>
+  </div>
+  <div id="wrap">
+    <iframe id="app" title="Hühner Hugos Kunden-App" allow="clipboard-write; web-share"></iframe>
+    <div class="layer" id="splash" role="status"><img src="icons/logo-560.png" alt="Hühner Hugos – Ei mit Charakter"><p class="dots">Einen Moment</p></div>
+    <div class="layer" id="offline" hidden role="alert"><img src="icons/logo-560.png" alt="Hühner Hugos"><h1>Keine Verbindung</h1><p>Die App braucht Internet. Sobald du wieder online bist, geht es weiter.</p><button type="button" class="btn" id="retry">Nochmal versuchen</button></div>
+    <div class="layer" id="setup" hidden role="alert"><h1>Noch nicht eingerichtet</h1><p>In der Datei config.js fehlt noch die Adresse der Kunden-App (endet auf /exec).</p></div>
+  </div>
+<script>
+(() => {
+  "use strict";
+  const KEY = "hh-app-token", HIDE = "hh-app-hint-hidden-until";
+  const cfg = window.HH_CONFIG || {};
+  const $ = (id) => document.getElementById(id);
+  const store = { get(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* privat */ } } };
+
+  // ---------- Kunden-App laden ----------
+  const appUrl = String(cfg.app || "");
+  if (!/^https:\/\/\S+\/exec$/.test(appUrl)) { $("splash").hidden = true; $("setup").hidden = false; return; }
+  const appOrigin = new URL(appUrl).origin;
+
+  // Anmeldung aus dem Link (z. B. Abo-Karte) übernehmen, sonst die gemerkte
+  const here = new URL(location.href), params = new URLSearchParams();
+  const linkToken = (here.searchParams.get("k") || "").trim();
+  if (linkToken) store.set(KEY, linkToken);
+  const tok = linkToken || store.get(KEY);
+  if (tok) params.set("k", tok);
+  if (here.searchParams.get("anmelden")) params.set("anmelden", "1");
+  if (linkToken || here.searchParams.get("anmelden")) history.replaceState(null, "", here.pathname);   // Zugang nicht in der Adresszeile stehen lassen
+  const src = appUrl + (params.toString() ? "?" + params.toString() : "");
+
+  function load() {
+    $("offline").hidden = true; $("splash").hidden = false;
+    $("app").src = src;
+  }
+  $("app").addEventListener("load", () => { setTimeout(() => { $("splash").hidden = true; }, 400); });
+  setTimeout(() => { $("splash").hidden = true; }, 9000);
+  if (navigator.onLine === false) { $("splash").hidden = true; $("offline").hidden = false; }
+  else load();
+  $("retry").addEventListener("click", load);
+  window.addEventListener("online", () => { if (!$("offline").hidden) load(); });
+
+  // Die Kunden-App meldet An- und Abmeldung, damit die App den Zugang behält (wichtig fürs iPhone)
+  const okOrigin = (o) => o === appOrigin || /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(o);
+  window.addEventListener("message", (e) => {
+    if (!okOrigin(e.origin) || !e.data || e.data.hh !== "token") return;
+    const t = String(e.data.token || "");
+    if (!t || /^[A-Za-z0-9_-]{8,80}$/.test(t)) store.set(KEY, t);
+  });
+
+  // ---------- Hinweis „als App installieren“ ----------
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const hiddenUntil = Number(store.get(HIDE)) || 0;
+  const ua = navigator.userAgent;
+  const iOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const iOSSafari = iOS && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+  const SHARE = '<svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+  let deferred = null;
+  const showBar = (html, canInstall) => {
+    if (standalone || Date.now() < hiddenUntil) return;
+    $("barTxt").innerHTML = html; $("barInstall").hidden = !canInstall; $("bar").classList.add("show");
+  };
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault(); deferred = e;
+    showBar("<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", true);
+  });
+  if (iOSSafari) showBar(`<b>Hühner Hugos als App</b>Tippe unten auf Teilen ${SHARE} und dann auf „Zum Home-Bildschirm“.`, false);
+  else if (iOS) showBar("<b>Hühner Hugos als App</b>Öffne diese Seite in Safari, dann Teilen und „Zum Home-Bildschirm“.", false);
+  $("barInstall").addEventListener("click", async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    const r = await deferred.userChoice.catch(() => null);
+    deferred = null;
+    if (r && r.outcome === "accepted") $("bar").classList.remove("show");
+  });
+  $("barClose").addEventListener("click", () => { $("bar").classList.remove("show"); store.set(HIDE, String(Date.now() + 14 * 864e5)); });
+  window.addEventListener("appinstalled", () => $("bar").classList.remove("show"));
+
+  // ---------- Hintergrundskript ----------
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* ohne geht es auch */ });
+})();
+</script>
+</body>
+</html>
