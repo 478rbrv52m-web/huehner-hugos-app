@@ -58,7 +58,7 @@
 <script>
 (() => {
   "use strict";
-  const KEY = "hh-app-token", HIDE = "hh-app-hint-hidden-until";
+  const KEY = "hh-app-token", HIDE = "hh-app-hint-hidden-until", TEAM = "hh-app-team", TEAM_NAME = "hh-app-team-name";
   const cfg = window.HH_CONFIG || {};
   const $ = (id) => document.getElementById(id);
   const store = { get(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }, set(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* privat */ } } };
@@ -77,10 +77,14 @@
   if (here.searchParams.get("anmelden")) params.set("anmelden", "1");
   if (linkToken || here.searchParams.get("anmelden")) history.replaceState(null, "", here.pathname);   // Zugang nicht in der Adresszeile stehen lassen
   const src = appUrl + (params.toString() ? "?" + params.toString() : "");
+  // Teammitglieder: nach der Anmeldung mit Name@huehner-hugos.de öffnet sich die Hühnerkasse
+  const kasseUrl = /^https:\/\/\S+\/exec$/.test(String(cfg.kasse || "")) ? String(cfg.kasse) : "";
+  const teamMode = () => !!(kasseUrl && store.get(TEAM));
 
   function load() {
     $("offline").hidden = true; $("splash").hidden = false;
-    $("app").src = src;
+    $("app").title = teamMode() ? "Hühnerkasse" : "Hühner Hugos Kunden-App";
+    $("app").src = teamMode() ? kasseUrl + "?t=" + encodeURIComponent(store.get(TEAM)) : src;
   }
   $("app").addEventListener("load", () => { setTimeout(() => { $("splash").hidden = true; }, 400); });
   setTimeout(() => { $("splash").hidden = true; }, 9000);
@@ -90,9 +94,18 @@
   window.addEventListener("online", () => { if (!$("offline").hidden) load(); });
 
   // Die Kunden-App meldet An- und Abmeldung, damit die App den Zugang behält (wichtig fürs iPhone)
-  const okOrigin = (o) => o === appOrigin || /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(o);
+  const okOrigin = (o) => o === appOrigin || (kasseUrl && o === new URL(kasseUrl).origin) || /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(o);
   window.addEventListener("message", (e) => {
-    if (!okOrigin(e.origin) || !e.data || e.data.hh !== "token") return;
+    if (!okOrigin(e.origin) || !e.data) return;
+    if (e.data.hh === "team") {                          // Teammitglied hat sich angemeldet
+      const t = String(e.data.token || "");
+      if (!kasseUrl || !/^[a-f0-9]{48,80}$/.test(t)) return;
+      store.set(TEAM, t); store.set(TEAM_NAME, String(e.data.name || "").slice(0, 40));
+      hideBar(); load(); afterLogin();
+      return;
+    }
+    if (e.data.hh === "team-logout") { teamLogout(); return; }
+    if (e.data.hh !== "token") return;
     const t = String(e.data.token || "");
     if (t && !/^[A-Za-z0-9_-]{8,80}$/.test(t)) return;
     const old = store.get(KEY);
@@ -176,8 +189,8 @@
   const deviceName = () => /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Gerät";
   // Handy bei der Kunden-App anmelden (fragt nur, wenn ask = true)
   async function pushRegister(ask) {
-    const k = store.get(KEY);
-    if (!pushReady || !k) return false;
+    const team = teamMode(), k = team ? "team:" + store.get(TEAM) : store.get(KEY);
+    if (!pushReady || !(team ? store.get(TEAM) : k)) return false;
     if (ask && Notification.permission === "default") await Notification.requestPermission();
     if (Notification.permission !== "granted") return false;
     await fbInit();
@@ -185,7 +198,8 @@
     const t = await messaging.getToken({ vapidKey: vapid, serviceWorkerRegistration: reg });
     if (!t) return false;
     if (store.get(PUSH_TOK) === t && store.get(PUSH_FOR) === k) return true;   // schon gemeldet
-    await post({ a: "geraet", k, fcm: t, geraet: deviceName() });
+    if (team) await post({ a: "geraet-team", t: store.get(TEAM), fcm: t, geraet: deviceName() });
+    else await post({ a: "geraet", k, fcm: t, geraet: deviceName() });
     store.set(PUSH_TOK, t); store.set(PUSH_FOR, k);
     return true;
   }
@@ -195,9 +209,19 @@
     if (t) { try { await post({ a: "abmelden", k: oldK, fcm: t }); } catch (e) { /* egal */ } }
   }
   function offerPush() {
-    if (!pushReady || !store.get(KEY) || Notification.permission !== "default" || hiddenFor(PUSH_HIDE)) return;
+    if (!pushReady || !(store.get(KEY) || teamMode()) || Notification.permission !== "default" || hiddenFor(PUSH_HIDE)) return;
     if (iOS && !standalone) return;   // iPhone: nur in der installierten App
-    showBar("push", "<b>Benachrichtigungen einschalten?</b>Dann sagen wir dir Bescheid, wenn deine Eier unterwegs sind.", "Einschalten");
+    if (teamMode()) showBar("push", "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy.", "Einschalten");
+    else showBar("push", "<b>Benachrichtigungen einschalten?</b>Dann sagen wir dir Bescheid, wenn deine Eier unterwegs sind.", "Einschalten");
+  }
+  // Team abmelden: Sitzung beenden, Handy als Team-Gerät entfernen, zurück zur Kunden-App
+  async function teamLogout() {
+    const t = store.get(TEAM), fcm = store.get(PUSH_FOR) === "team:" + t ? store.get(PUSH_TOK) : "";
+    store.set(TEAM, ""); store.set(TEAM_NAME, "");
+    if (fcm) { store.set(PUSH_TOK, ""); store.set(PUSH_FOR, ""); }
+    try { if (t) await post({ a: "team-abmelden", t, fcm }); } catch (e) { /* egal */ }
+    hideBar(); load();
+    if (store.get(KEY) && Notification.permission === "granted") pushRegister(false).catch(() => { /* später */ });
   }
   function afterLogin() {
     if (!pushReady) return;
@@ -207,7 +231,25 @@
 
   // ---------- Hintergrundskript ----------
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* ohne geht es auch */ });
-  if (store.get(KEY)) afterLogin();
+  if (store.get(KEY) || teamMode()) afterLogin();
+
+  // ---------- Prüfseite: …/huehner-hugos-app/?status ----------
+  if (here.searchParams.has("status")) setTimeout(async () => {
+    let sw = "nein";
+    try { const r = await navigator.serviceWorker.getRegistration(); sw = r ? (r.active ? "aktiv" : "wird geladen") : "nein"; } catch (e) { sw = "Fehler"; }
+    const lines = [
+      "Angemeldet (App weiß Bescheid): " + (teamMode() ? "Team (" + store.get(TEAM_NAME) + ")" : store.get(KEY) ? "ja" : "NEIN") + (kasseUrl ? "" : " · Hühnerkasse-Adresse fehlt in config.js"),
+      "Benachrichtigungen erlaubt: " + ("Notification" in window ? ({ default: "noch nicht gefragt", granted: "ja", denied: "BLOCKIERT" }[Notification.permission] || Notification.permission) : "geht in diesem Browser nicht"),
+      "Push möglich: " + (("PushManager" in window) ? "ja" : "NEIN") + " · Firebase eingerichtet: " + (pushReady ? "ja" : "NEIN"),
+      "Als App geöffnet: " + (standalone ? "ja" : "nein") + (iOS ? " (iPhone: muss ja sein)" : ""),
+      "Hintergrundskript: " + sw + " · Handy gemeldet: " + (store.get(PUSH_TOK) ? "ja" : "nein"),
+      "Hinweis ausgeblendet bis: " + (hiddenFor(PUSH_HIDE) ? new Date(Number(store.get(PUSH_HIDE))).toLocaleDateString("de-DE") : "–"),
+    ];
+    barMode = "status"; $("barTxt").innerHTML = "<b>Status</b>" + lines.map((l) => l.replace(/[<>&]/g, "")).join("<br>");
+    $("barBtn").hidden = !(pushReady && (store.get(KEY) || teamMode()) && Notification.permission !== "denied");
+    $("barBtn").textContent = "Benachrichtigungen einschalten"; $("bar").classList.add("show");
+    $("barBtn").onclick = async (ev) => { ev.stopImmediatePropagation(); $("barBtn").disabled = true; try { const ok = await pushRegister(true); note(ok ? "Benachrichtigungen sind an." : "Nicht erlaubt."); } catch (err) { note("Fehler: " + (err && err.message || err)); } finally { $("barBtn").disabled = false; } };
+  }, 2500);
 })();
 </script>
 </body>
