@@ -11,12 +11,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Hühner Hugos">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="manifest" href="manifest.webmanifest" id="man">
-<script>
-  // iPhone/iPad: App-Beschreibung ohne feste Startadresse. Dann startet die App vom Home-Bildschirm mit genau
-  // der Adresse, die beim Hinzufügen offen war (mit persönlichem Zugang …/?k=…) und der Kunde bleibt angemeldet.
-  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) document.getElementById("man").setAttribute("href", "manifest-ios.webmanifest");
-</script>
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" type="image/png" href="icons/favicon-64.png">
 <script src="config.js"></script>
@@ -80,11 +75,17 @@
   const here = new URL(location.href), params = new URLSearchParams();
   const linkRaw = (here.searchParams.get("k") || "").trim();
   const linkToken = /^[A-Za-z0-9_-]{8,80}$/.test(linkRaw) && store.get(GONE) !== linkRaw ? linkRaw : "";
-  if (linkToken) store.set(KEY, linkToken);
+  // Zusätzlich als Cookie: Das iPhone (ab iOS 17.2) gibt Cookies beim „Zum Home-Bildschirm“ an die App weiter
+  const cookieGet = () => { const m = document.cookie.match(/(?:^|;\s*)hh_k=([A-Za-z0-9_-]{8,80})/); return m ? m[1] : ""; };
+  const cookieSet = (t) => { try { document.cookie = t ? "hh_k=" + t + "; Max-Age=34560000; Path=/; Secure; SameSite=Lax" : "hh_k=; Max-Age=0; Path=/; Secure; SameSite=Lax"; } catch (e) { /* egal */ } };
+  const cookieTok = cookieGet();
+  const fromCookie = !linkToken && !store.get(KEY) && cookieTok && store.get(GONE) !== cookieTok ? cookieTok : "";
+  if (linkToken || fromCookie) store.set(KEY, linkToken || fromCookie);
   const tok = linkToken || store.get(KEY);
   if (tok) params.set("k", tok);
   if (here.searchParams.get("anmelden")) params.set("anmelden", "1");
   function keepToken(t) {
+    cookieSet(t);
     try { const u = new URL(location.href); u.searchParams.delete("anmelden"); if (t) u.searchParams.set("k", t); else u.searchParams.delete("k"); history.replaceState(null, "", u.pathname + u.search); } catch (e) { /* egal */ }
   }
   keepToken(store.get(KEY));
