@@ -97,6 +97,11 @@
   const okOrigin = (o) => o === appOrigin || (kasseUrl && o === new URL(kasseUrl).origin) || /^https:\/\/[a-z0-9-]+-script\.googleusercontent\.com$/.test(o);
   window.addEventListener("message", (e) => {
     if (!okOrigin(e.origin) || !e.data) return;
+    if (e.data.hh === "push-state?") {                   // Kunden-App fragt: Benachrichtigungen an? Sie zeigt dann selbst die Glocke.
+      stateTo = { w: e.source, o: e.origin };
+      if (!appAsks) { appAsks = true; if (barMode === "push" && !teamMode()) hideBar(); }
+      sendState(); return;
+    }
     if (e.data.hh === "team") {                          // Teammitglied hat sich angemeldet
       const t = String(e.data.token || "");
       if (!kasseUrl || !/^[a-f0-9]{48,80}$/.test(t)) return;
@@ -149,7 +154,7 @@
       $("barBtn").disabled = true;
       try { const ok = await pushRegister(true); hideBar(); if (ok) note("Benachrichtigungen sind an. Wir melden uns, wenn deine Eier unterwegs sind."); }
       catch (err) { note("Das hat leider nicht geklappt. Versuch es später nochmal."); }
-      finally { $("barBtn").disabled = false; }
+      finally { $("barBtn").disabled = false; sendState(); }
     }
   });
   $("barClose").addEventListener("click", () => {
@@ -162,6 +167,16 @@
 
   // ---------- Benachrichtigungen (Firebase) ----------
   const PUSH_HIDE = "hh-push-hidden-until", PUSH_TOK = "hh-push-token", PUSH_FOR = "hh-push-for";
+  // Stand für die Kunden-App: on | off | denied | install (iPhone, nicht vom Home-Bildschirm) | none (Browser kann es nicht)
+  let stateTo = null, appAsks = false;
+  function pushState() {
+    if (iOS && !standalone) return "install";
+    if (!pushReady) return "none";
+    if (Notification.permission === "denied") return "denied";
+    const k = teamMode() ? "team:" + store.get(TEAM) : store.get(KEY);
+    return Notification.permission === "granted" && store.get(PUSH_TOK) && store.get(PUSH_FOR) === k ? "on" : "off";
+  }
+  function sendState() { if (!stateTo) return; try { stateTo.w.postMessage({ hh: "push-state", state: pushState() }, stateTo.o); } catch (e) { /* Seite neu geladen */ } }
   const FB = "https:" + "//www.gstatic.com/firebasejs/10.13.2/";
   const fb = cfg.firebase || {}, vapid = String(cfg.vapidKey || "");
   const pushReady = !!(fb.apiKey && /^[A-Za-z0-9_-]{40,}$/.test(vapid) && "serviceWorker" in navigator && "Notification" in window && "PushManager" in window);
@@ -198,20 +213,23 @@
     const reg = await navigator.serviceWorker.ready;
     const t = await messaging.getToken({ vapidKey: vapid, serviceWorkerRegistration: reg });
     if (!t) return false;
-    if (store.get(PUSH_TOK) === t && store.get(PUSH_FOR) === k) return true;   // schon gemeldet
+    if (store.get(PUSH_TOK) === t && store.get(PUSH_FOR) === k) { sendState(); return true; }   // schon gemeldet
     if (team) await post({ a: "geraet-team", t: store.get(TEAM), fcm: t, geraet: deviceName() });
     else await post({ a: "geraet", k, fcm: t, geraet: deviceName() });
     store.set(PUSH_TOK, t); store.set(PUSH_FOR, k);
+    sendState();
     return true;
   }
   async function pushLogout(oldK) {
     const t = store.get(PUSH_TOK);
     store.set(PUSH_TOK, ""); store.set(PUSH_FOR, "");
+    sendState();
     if (t) { try { await post({ a: "abmelden", k: oldK, fcm: t }); } catch (e) { /* egal */ } }
   }
   function offerPush() {
     if (!pushReady || !(store.get(KEY) || teamMode()) || Notification.permission !== "default" || hiddenFor(PUSH_HIDE)) return;
     if (iOS && !standalone) return;   // iPhone: nur in der installierten App
+    if (!teamMode() && appAsks) return;   // die Kunden-App zeigt dafür ihre eigene Glocke
     if (teamMode()) showBar("push", "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy.", "Einschalten");
     else showBar("push", "<b>Benachrichtigungen einschalten?</b>Dann sagen wir dir Bescheid, wenn deine Eier unterwegs sind.", "Einschalten");
   }
@@ -224,7 +242,12 @@
       try { store.set(PUSH_FOR, ""); const ok = await pushRegister(false); note(ok ? "Benachrichtigungen sind an." : "Das hat nicht geklappt."); } catch (err) { note("Fehler: " + ((err && err.message) || err)); }
       return;
     }
-    showBar("push", teamMode() ? "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy." : "<b>Benachrichtigungen einschalten?</b>", "Einschalten");
+    // Direkt nach dem Tippen in der Kunden-App darf meist gleich gefragt werden; sonst über die Leiste
+    if (navigator.userActivation && navigator.userActivation.isActive) {
+      try { const ok = await pushRegister(true); sendState(); if (ok) { note(teamMode() ? "Benachrichtigungen sind an." : "Benachrichtigungen sind an. Wir melden uns, wenn deine Eier unterwegs sind."); return; } if (Notification.permission !== "default") return; }
+      catch (err) { sendState(); if (Notification.permission !== "default") { note("Das hat leider nicht geklappt. Versuch es später nochmal."); return; } }
+    }
+    showBar("push", teamMode() ? "<b>Interne Benachrichtigungen einschalten?</b>Neue Nachrichten, Abo-Wünsche und gelegte Eier direkt aufs Handy." : "<b>Benachrichtigungen einschalten?</b>Tippe auf „Einschalten“ und dann auf „Erlauben“.", "Einschalten");
   }
   // Team abmelden: Sitzung beenden, Handy als Team-Gerät entfernen, zurück zur Kunden-App
   async function teamLogout() {
