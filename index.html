@@ -112,7 +112,7 @@
     if (!okOrigin(e.origin) || !e.data) return;
     if (e.data.hh === "push-state?") {                   // Kunden-App fragt: Benachrichtigungen an? Sie zeigt dann selbst die Glocke.
       stateTo = { w: e.source, o: e.origin };
-      if (!appAsks) { appAsks = true; if (barMode === "push" && !teamMode()) hideBar(); }
+      if (!appAsks) { appAsks = true; if ((barMode === "push" || barMode === "install") && !teamMode()) hideBar(); }
       sendState(); return;
     }
     if (e.data.hh === "team") {                          // Teammitglied hat sich angemeldet
@@ -124,6 +124,7 @@
     }
     if (e.data.hh === "team-logout") { teamLogout(); return; }
     if (e.data.hh === "push-on") { pushOnRequest(); return; }
+    if (e.data.hh === "install") { installRequest(); return; }
     if (e.data.hh !== "token") return;
     const t = String(e.data.token || "");
     if (t && !/^[A-Za-z0-9_-]{8,80}$/.test(t)) return;
@@ -153,9 +154,17 @@
   function hideBar() { $("bar").classList.remove("show"); barMode = ""; }
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault(); deferred = e;
-    if (!standalone && !hiddenFor(HIDE)) showBar("install", "<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", "Installieren");
+    sendState();
+    if (!standalone && !hiddenFor(HIDE) && (teamMode() || !appAsks)) showBar("install", "<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", "Installieren");
   });
-  if (!standalone && !hiddenFor(HIDE)) {
+  // Die Kunden-App zeigt die Anleitung selbst; ihr Knopf „App installieren“ landet hier
+  async function installRequest() {
+    if (!deferred) { showBar("install", "<b>Hühner Hugos als App</b>Tippe oben rechts auf das Menü ⋮ und dann auf „App installieren“ bzw. „Zum Startbildschirm hinzufügen“.", ""); return; }
+    try { deferred.prompt(); const r = await deferred.userChoice.catch(() => null); deferred = null; if (r && r.outcome === "accepted") hideBar(); }
+    catch (err) { showBar("install", "<b>Hühner Hugos als App</b>Mit eigenem Symbol auf deinem Handy.", "Installieren"); }
+    sendState();
+  }
+  if (!standalone && !hiddenFor(HIDE) && (teamMode() || !store.get(KEY))) {
     if (iOSSafari) showBar("install", `<b>Hühner Hugos als App</b>Tippe unten auf Teilen ${SHARE} und dann auf „Zum Home-Bildschirm“.`, "");
     else if (iOS) showBar("install", "<b>Hühner Hugos als App</b>Öffne diese Seite in Safari, dann Teilen und „Zum Home-Bildschirm“.", "");
   }
@@ -177,21 +186,26 @@
     const was = barMode; hideBar();
     if (was === "install") setTimeout(offerPush, 300);
   });
-  window.addEventListener("appinstalled", () => { hideBar(); });
+  window.addEventListener("appinstalled", () => { hideBar(); deferred = null; sendState(); });
   function note(t) { barMode = "note"; $("barTxt").textContent = t; $("barBtn").hidden = true; $("bar").classList.add("show"); setTimeout(() => { if (barMode === "note") hideBar(); }, 6000); }
 
   // ---------- Benachrichtigungen (Firebase) ----------
   const PUSH_HIDE = "hh-push-hidden-until", PUSH_TOK = "hh-push-token", PUSH_FOR = "hh-push-for";
   // Stand für die Kunden-App: on | off | denied | install (iPhone, nicht vom Home-Bildschirm) | none (Browser kann es nicht)
   let stateTo = null, appAsks = false;
+  const mobile = () => iOS || /Android/.test(navigator.userAgent);
   function pushState() {
-    if (iOS && !standalone) return "install";
+    if (mobile() && !standalone) return "install";   // Handy im Browser: erst auf den Home-Bildschirm, dann Benachrichtigungen
     if (!pushReady) return "none";
     if (Notification.permission === "denied") return "denied";
     const k = teamMode() ? "team:" + store.get(TEAM) : store.get(KEY);
     return Notification.permission === "granted" && store.get(PUSH_TOK) && store.get(PUSH_FOR) === k ? "on" : "off";
   }
-  function sendState() { if (!stateTo) return; try { stateTo.w.postMessage({ hh: "push-state", state: pushState() }, stateTo.o); } catch (e) { /* Seite neu geladen */ } }
+  function sendState() {
+    if (!stateTo) return;
+    const how = iOS ? (iOSSafari ? "ios" : "ios-other") : /Android/.test(navigator.userAgent) ? "android" : "other";
+    try { stateTo.w.postMessage({ hh: "push-state", state: pushState(), how: how, prompt: !!deferred }, stateTo.o); } catch (e) { /* Seite neu geladen */ }
+  }
   const FB = "https:" + "//www.gstatic.com/firebasejs/10.13.2/";
   const fb = cfg.firebase || {}, vapid = String(cfg.vapidKey || "");
   const pushReady = !!(fb.apiKey && /^[A-Za-z0-9_-]{40,}$/.test(vapid) && "serviceWorker" in navigator && "Notification" in window && "PushManager" in window);
