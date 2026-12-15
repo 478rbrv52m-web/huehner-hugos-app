@@ -69,13 +69,33 @@
   const appOrigin = new URL(appUrl).origin;
 
   // Anmeldung aus dem Link (z. B. Abo-Karte) übernehmen, sonst die gemerkte
+  // Der Zugang bleibt in der Adresse (…/?k=…): Auf dem iPhone haben Safari, das kleine Browserfenster
+  // und die App auf dem Home-Bildschirm jeweils einen eigenen Speicher. Über die Adresse bleibt man überall angemeldet.
+  const GONE = "hh-app-abgemeldet";   // mit diesem Zugang hat sich jemand abgemeldet: Adresse dann nicht mehr nutzen
   const here = new URL(location.href), params = new URLSearchParams();
-  const linkToken = (here.searchParams.get("k") || "").trim();
+  const linkRaw = (here.searchParams.get("k") || "").trim();
+  const linkToken = /^[A-Za-z0-9_-]{8,80}$/.test(linkRaw) && store.get(GONE) !== linkRaw ? linkRaw : "";
   if (linkToken) store.set(KEY, linkToken);
   const tok = linkToken || store.get(KEY);
   if (tok) params.set("k", tok);
   if (here.searchParams.get("anmelden")) params.set("anmelden", "1");
-  if (linkToken || here.searchParams.get("anmelden")) history.replaceState(null, "", here.pathname);   // Zugang nicht in der Adresszeile stehen lassen
+  const IOS0 = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let manUrl = "";
+  function keepToken(t) {
+    try { const u = new URL(location.href); u.searchParams.delete("anmelden"); if (t) u.searchParams.set("k", t); else u.searchParams.delete("k"); history.replaceState(null, "", u.pathname + u.search); } catch (e) { /* egal */ }
+    if (!IOS0) return;   // Android: Browser und App teilen sich den Speicher
+    // iPhone: „Zum Home-Bildschirm“ startet die App mit der Startadresse aus dem Manifest – dort den Zugang mitgeben
+    try {
+      const base = new URL("./", location.href).href;
+      const m = { name: "Hühner Hugos", short_name: "Hühner Hugos", lang: "de", start_url: base + (t ? "?k=" + encodeURIComponent(t) : ""), scope: base, display: "standalone", background_color: "#f6f3ec", theme_color: "#f6f3ec",
+        icons: [{ src: base + "icons/icon-192.png", sizes: "192x192", type: "image/png" }, { src: base + "icons/icon-512.png", sizes: "512x512", type: "image/png" }] };
+      const url = URL.createObjectURL(new Blob([JSON.stringify(m)], { type: "application/manifest+json" }));
+      const link = document.querySelector('link[rel="manifest"]'); if (link) link.href = url;
+      if (manUrl) URL.revokeObjectURL(manUrl);
+      manUrl = url;
+    } catch (e) { /* dann eben das normale Manifest */ }
+  }
+  keepToken(store.get(KEY));
   const src = appUrl + (params.toString() ? "?" + params.toString() : "");
   // Teammitglieder: nach der Anmeldung mit Name@huehner-hugos.de öffnet sich die Hühnerkasse
   const kasseUrl = /^https:\/\/\S+\/exec$/.test(String(cfg.kasse || "")) ? String(cfg.kasse) : "";
@@ -116,6 +136,8 @@
     if (t && !/^[A-Za-z0-9_-]{8,80}$/.test(t)) return;
     const old = store.get(KEY);
     store.set(KEY, t);
+    if (!t && old) store.set(GONE, old); else if (t && store.get(GONE) === t) store.set(GONE, "");
+    keepToken(t);
     if (!t && old) pushLogout(old);
     else if (t) afterLogin();
   });
