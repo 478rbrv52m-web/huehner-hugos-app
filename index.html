@@ -84,6 +84,9 @@
   const tok = linkToken || store.get(KEY);
   if (tok) params.set("k", tok);
   if (here.searchParams.get("anmelden")) params.set("anmelden", "1");
+  // Empfehlungslink (…/?empf=ABC123): an die Anmeldung der Kunden-App weitergeben
+  const empf = (here.searchParams.get("empf") || "").trim();
+  if (!tok && /^[A-Za-z0-9]{6}$/.test(empf)) params.set("empf", empf.toUpperCase());
   function keepToken(t) {
     cookieSet(t);
     try { const u = new URL(location.href); u.searchParams.delete("anmelden"); u.searchParams.delete("von"); if (t) u.searchParams.set("k", t); else u.searchParams.delete("k"); history.replaceState(null, "", u.pathname + u.search); } catch (e) { /* egal */ }

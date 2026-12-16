@@ -2,7 +2,7 @@
 // 1. Hält die Hülle (Startseite, Symbole) im Speicher, damit die App schnell startet.
 //    Die Kunden-App selbst kommt immer frisch von Google und wird nicht gespeichert.
 // 2. Empfängt Benachrichtigungen über Firebase, auch wenn die App geschlossen ist.
-const CACHE = "hh-app-v4";
+const CACHE = "hh-app-v5";
 const FILES = ["./", "./index.html", "./config.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/logo-560.png", "./icons/apple-touch-icon.png", "./icons/favicon-64.png"];
 
 importScripts("config.js");
